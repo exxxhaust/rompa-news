@@ -12,7 +12,7 @@ const sampleCards=[
 ];
 const fallbackArt=new Map(sampleCards.map((item,i)=>[item.title,["assets/news_materials.png","assets/news_characters.png","assets/news_court.png"][i]]));
 const approvedText=new Map(sampleCards.map((item,i)=>[item.title,["Новая библиотека улик\nи доска расследования.","Плавный выбор скинов\nи обновлённая орбита.","Обновлённое оформление\nсуда и голосования."][i]]));
-const state={baseRaw:null,menu:"home",selection:"card-0",data:null,baseData:null,baseHead:null,session:null,pending:new Map(),urls:new Map(),savedFingerprint:null,storedDraft:null,busy:false,conflict:false,offline:false};
+const state={unlocked:false,baseRaw:null,menu:"home",selection:"card-0",data:null,baseData:null,baseHead:null,session:null,pending:new Map(),urls:new Map(),savedFingerprint:null,storedDraft:null,busy:false,conflict:false,offline:false};
 const labels={background:"Фон меню",hero:"Приветствие","card-0":"Карточка 1","card-1":"Карточка 2","card-2":"Карточка 3"};
 const menuLabel=()=>state.menu==="home"?"Главное меню":"ESC-меню";
 const currentIndex=()=>state.selection.startsWith("card-")?Number(state.selection.slice(5)):-1;
@@ -20,11 +20,19 @@ const selectedCard=()=>currentIndex()>=0;
 const fingerprint=()=>state.data?JSON.stringify([state.data,[...state.pending.keys()].sort()]):"";
 const isDirty=()=>!!state.data&&(!same(state.data,state.baseData)||state.pending.size>0);
 const isSaved=()=>state.savedFingerprint===fingerprint();
+const hasAccess=()=>state.unlocked&&state.session?.canPublish===true;
+function gate(){
+ const active=hasAccess(),shell=$("editor-shell");
+ shell.hidden=!active;shell.inert=!active;$("access-screen").hidden=active;
+ $("topbar").dataset.locked=String(!active);$("connect-open").hidden=!active;$("publish").hidden=!active;
+}
 function notice(el,message="",kind=""){
  el.hidden=!message;el.textContent=message;el.classList.toggle("error",kind==="error");el.classList.toggle("ok",kind==="ok");
 }
 function status(message,kind=""){notice($("status-message"),message,kind)}
 function publication(){
+ gate();
+ const access=hasAccess();
  let label="Опубликованная версия",cls="clean";
  if(!state.data){label="Загружаем меню…";cls=""}
  else if(state.conflict){label="Есть новые изменения на GitHub";cls="conflict"}
@@ -32,14 +40,15 @@ function publication(){
  else if(state.offline){label="Локальная копия";cls=""}
  const el=$("publication-state");el.className="publish-state "+cls;el.querySelector("span:last-child").textContent=label;
  $("conflict-actions").hidden=!state.conflict;
- $("connect-open").classList.toggle("connected",!!state.session?.canPublish);
- $("connect-label").textContent=state.session?.canPublish?"GitHub подключён":"Подключить GitHub";
- $("disconnect").hidden=!state.session?.canPublish;
- $("connect-token").disabled=!!state.session?.canPublish||state.busy;
- $("connect-confirm").hidden=!!state.session?.canPublish;
- $("publish").disabled=!state.data||state.busy||state.conflict;
- $("save-draft").disabled=!state.data||state.busy;
- $("export-draft").disabled=!state.data||state.busy;
+ $("connect-open").classList.toggle("connected",access);
+ $("connect-label").textContent=access?"GitHub подключён":"Доступ GitHub";
+ $("disconnect").hidden=!access;
+ $("connect-token").disabled=access||state.busy;
+ $("connect-confirm").hidden=access;
+ $("publish").disabled=!access||!state.data||state.busy||state.conflict;
+ $("save-draft").disabled=!access||!state.data||state.busy;
+ $("export-draft").disabled=!access||!state.data||state.busy;
+ $("unlock-open").disabled=state.busy;
 }
 function setBusy(on){state.busy=on;publication();$("connect-confirm").disabled=on;$("connect-open").disabled=on;$("disconnect").disabled=on;$("apply-template").disabled=on;for(const e of document.querySelectorAll("#edit-form input,#edit-form textarea,#edit-form button,.screen-tab,.element"))e.disabled=on;}
 function getItem(data=state.data,menu=state.menu,selection=state.selection){
@@ -172,19 +181,19 @@ function renderInspector(){
 function render(){renderPreview();renderInspector();publication()}
 function edited(){state.savedFingerprint=null;pruneUnused();renderPreview();publication()}
 function select(key,scroll=false){
- if(!state.data||state.busy||!(key in labels)||key==="background"&&state.menu!=="home")return;
+ if(!hasAccess()||!state.data||state.busy||!(key in labels)||key==="background"&&state.menu!=="home")return;
  state.selection=key;render();
  if(scroll&&$("fullscreen-dialog").open)$("fullscreen-dialog").close();
  if(scroll&&matchMedia("(max-width: 900px)").matches&&!$("fullscreen-dialog").open)document.querySelector(".inspector").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:"start"});
 }
 function changeMenu(menu){
- if(state.busy||!state.data||!["home","esc"].includes(menu))return;
+ if(!hasAccess()||state.busy||!state.data||!["home","esc"].includes(menu))return;
  state.menu=menu;if(menu==="esc"&&state.selection==="background")state.selection="hero";render();
 }
 for(const el of document.querySelectorAll(".screen-tab"))el.addEventListener("click",()=>changeMenu(el.dataset.menu));
 document.addEventListener("click",event=>{const el=event.target.closest("[data-select]");if(el&&!el.disabled)select(el.dataset.select,true)});
 for(const k of ["tag","title","summary","details","link"])$("field-"+k).addEventListener("input",()=>{
- if(!state.data||state.busy||state.selection==="background")return;
+ if(!hasAccess()||!state.data||state.busy||state.selection==="background")return;
  const hero=state.selection==="hero",item=editItem(),key=k==="summary"?(hero?"subtitle":"text"):k==="link"?"url":k;
  item[key]=$("field-"+k).value;
  updateCounters();edited();
@@ -192,7 +201,7 @@ for(const k of ["tag","title","summary","details","link"])$("field-"+k).addEvent
 $("edit-form").addEventListener("submit",event=>event.preventDefault());
 $("next-element").addEventListener("click",()=>{const order=state.menu==="home"?["background","hero","card-0","card-1","card-2"]:["hero","card-0","card-1","card-2"];select(order[(order.indexOf(state.selection)+1)%order.length])});
 $("reset-element").addEventListener("click",()=>{
- if(!state.data||!state.baseData||state.busy||!confirm("Вернуть этот элемент к опубликованной версии?"))return;
+ if(!hasAccess()||!state.data||!state.baseData||state.busy||!confirm("Вернуть этот элемент к опубликованной версии?"))return;
  const key=state.selection,part=state.data[state.menu],base=state.baseData[state.menu];
  if(key==="background")part.background=base.background||"";
  else if(key==="hero")part.hero=copy(base.hero);
@@ -200,7 +209,7 @@ $("reset-element").addEventListener("click",()=>{
  edited();renderInspector();
 });
 $("apply-template").addEventListener("click",()=>{
- if(!state.data||state.busy||!confirm("Взять утверждённые тексты, стандартный фон и три карточки ROMPA для черновика главного меню? ESC-меню и существующая публикация останутся без изменений."))return;
+ if(!hasAccess()||!state.data||state.busy||!confirm("Взять утверждённые тексты, стандартный фон и три карточки ROMPA для черновика главного меню? ESC-меню и существующая публикация останутся без изменений."))return;
  state.data.home.hero={...state.data.home.hero,...sampleHero};state.data.home.background="https://raw.githubusercontent.com/exxxhaust/rompa-news/main/images/7aeded81b9c355156589bbe59b5714cafb715e98245217db14a044418b5d7c7f.png";
  const hashes=["8fc507599ca71ffeee6f4e527ccb353b8bf5828b046d5a13d6855e6001ce4445","d6b3006a89d2dc3aee20727ae4c34e8047699490263dcf66f0600fe609dba985","2c907469164c0b2ca9c31ac0158cb0bb2d5a48c8dbabfa89ed952e72f99071e0"];
  state.data.home.news=sampleCards.map((item,i)=>({...item,image:"https://raw.githubusercontent.com/exxxhaust/rompa-news/main/images/"+hashes[i]+".png",url:"https://exxxhaust.github.io/rompa-news/news.html#"+(i+1)}));state.menu="home";state.selection="card-0";edited();renderInspector();status("Макет ROMPA готов в черновике. Проверь тексты и нажми «Опубликовать», когда всё устраивает.","ok");
@@ -243,13 +252,13 @@ async function calibrateGameFonts(){
  }
 }
 void calibrateGameFonts();
-$("preview-full").addEventListener("click",()=>{$("fullscreen-slot").append($("game-view"));$("fullscreen-dialog").showModal();requestAnimationFrame(resizePreview)});
+$("preview-full").addEventListener("click",()=>{if(!hasAccess()||state.busy)return;$("fullscreen-slot").append($("game-view"));$("fullscreen-dialog").showModal();requestAnimationFrame(resizePreview)});
 $("fullscreen-dialog").addEventListener("close",()=>{$("preview-slot").append($("game-view"));requestAnimationFrame(resizePreview)});
 for(const el of document.querySelectorAll("[data-close]"))el.addEventListener("click",()=>$(el.dataset.close).close());
 for(const dialog of document.querySelectorAll("dialog"))dialog.addEventListener("click",event=>{if(event.target===dialog&&dialog.id!=="fullscreen-dialog"&&!state.busy)dialog.close()});
 
 $("details-preview").addEventListener("click",()=>{
- if(!state.data||!selectedCard())return;
+ if(!hasAccess()||!state.data||!selectedCard())return;
  const item=getItem();
  $("detail-title").textContent=item.title||"Карточка "+(currentIndex()+1);
  $("detail-summary").textContent=item.text||"";
@@ -270,9 +279,9 @@ function releaseCrop(){
  $("crop-apply").disabled=false;
 }
 $("crop-dialog").addEventListener("close",releaseCrop);
-$("choose-image").addEventListener("click",()=>{if(!state.busy)$("image-file").click()});
+$("choose-image").addEventListener("click",()=>{if(hasAccess()&&!state.busy)$("image-file").click()});
 $("image-file").addEventListener("change",async()=>{
- const file=$("image-file").files[0];if(!file||!state.data||state.busy)return;
+ const file=$("image-file").files[0];if(!hasAccess()||!file||!state.data||state.busy)return;
  const generation=++cropGeneration,targetMenu=state.menu,targetSelection=state.selection;
  try{
    if(file.size>30*1024*1024||file.size<16)throw new Error("Выбери PNG, JPG или WebP до 30 МБ.");
@@ -282,10 +291,10 @@ $("image-file").addEventListener("change",async()=>{
    const jpg=h[0]===255&&h[1]===216&&h[2]===255;
    const webp=h.length>=12&&String.fromCharCode(...h.slice(0,4))==="RIFF"&&String.fromCharCode(...h.slice(8,12))==="WEBP";
    if(!png&&!jpg&&!webp)throw new Error("Нужен файл PNG, JPG или WebP.");
-   if(generation!==cropGeneration)return;
+   if(!hasAccess()||generation!==cropGeneration)return;
    const objectURL=URL.createObjectURL(file),img=new Image();
    try{img.src=objectURL;await img.decode()}catch{URL.revokeObjectURL(objectURL);throw new Error("Не удалось открыть выбранное изображение.")}
-   if(generation!==cropGeneration||targetMenu!==state.menu||targetSelection!==state.selection){URL.revokeObjectURL(objectURL);$("image-file").value="";return}
+   if(!hasAccess()||generation!==cropGeneration||targetMenu!==state.menu||targetSelection!==state.selection){URL.revokeObjectURL(objectURL);$("image-file").value="";return}
    if(img.naturalWidth<1||img.naturalHeight<1||img.naturalWidth>8192||img.naturalHeight>8192){URL.revokeObjectURL(objectURL);throw new Error("Размер исходника не должен превышать 8192 × 8192.")}
    const kind=targetSelection==="background"?"background":targetSelection==="hero"?"hero":"card";
    cropJob={image:img,objectURL,kind,menu:targetMenu,selection:targetSelection,filename:file.name,generation};
@@ -332,7 +341,7 @@ for(const id of ["crop-zoom","crop-x","crop-y","crop-dark","crop-blur"])$(id).ad
 $("crop-reset").addEventListener("click",resetCrop);
 $("crop-dialog").addEventListener("cancel",e=>{if(cropBusy)e.preventDefault()});
 $("crop-apply").addEventListener("click",async()=>{
- if(!cropJob||cropBusy)return;
+ if(!hasAccess()||!cropJob||cropBusy)return;
  const job=cropJob;cropBusy=true;$("crop-apply").disabled=true;
  notice($("crop-status"),"Готовим изображение…");
  try{
@@ -340,7 +349,7 @@ $("crop-apply").addEventListener("click",async()=>{
    paintCrop(canvas);
    const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error("Не удалось сохранить изображение.")),"image/png"));
    const result=await prepareImage(blob,{kind:job.kind});
-   if(cropJob!==job)return;
+   if(!hasAccess()||cropJob!==job)return;
    if(job.kind==="background")state.data[job.menu].background=result.url;
    else editItem(job.menu,job.selection).image=result.url;
    state.pending.set(result.path,result.blob);
@@ -350,7 +359,7 @@ $("crop-apply").addEventListener("click",async()=>{
  finally{if(cropJob===job){cropBusy=false;$("crop-apply").disabled=false}}
 });
 $("remove-image").addEventListener("click",()=>{
- if(!state.data||state.busy)return;
+ if(!hasAccess()||!state.data||state.busy)return;
  if(state.selection==="background")state.data.home.background="";
  else editItem().image="";
  edited();renderInspector();status(state.selection==="background"?"В черновике восстановлен стандартный фон.":"Изображение убрано из черновика.");
@@ -380,24 +389,28 @@ function draftData(value){
  }
  return normalized;
 }
+let retainedDraft=null;
+function captureDraft(){return {data:copy(state.data),baseData:copy(state.baseData),baseRaw:state.baseRaw?copy(state.baseRaw):null,baseHead:state.baseHead,pending:[...state.pending],timestamp:Date.now(),menu:state.menu,selection:state.selection}}
 $("save-draft").addEventListener("click",async()=>{
- if(!state.data||state.busy)return;
+ if(!hasAccess()||!state.data||state.busy)return;
+ const active=state.session;
  try{
    const captured=fingerprint();
-   await draftIO("write",{data:copy(state.data),baseData:copy(state.baseData),baseRaw:state.baseRaw?copy(state.baseRaw):null,baseHead:state.baseHead,pending:[...state.pending],timestamp:Date.now(),menu:state.menu,selection:state.selection});
+   await draftIO("write",captureDraft());
+   if(state.session!==active)return;retainedDraft=null;
    state.savedFingerprint=captured;state.storedDraft=null;$("draft-notice").hidden=true;publication();status(isSaved()?"Черновик сохранён на этом устройстве. GitHub и игра ещё не изменились.":"Сохранена предыдущая версия черновика. Есть более новые несохранённые правки.","ok");
  }catch{status("Не удалось сохранить черновик в браузере. Скачай ZIP внизу страницы как резервную копию.","error")}
 });
 async function checkDraft(){
  try{
-   const d=await draftIO("read");if(!d?.data||!d?.baseData)return;
+   const d=retainedDraft||await draftIO("read");if(!hasAccess()||!d?.data||!d?.baseData)return;
    state.storedDraft=d;
    const stamp=Number.isFinite(d.timestamp)?new Date(d.timestamp).toLocaleString("ru-RU"):"ранее";
    $("draft-info").textContent="Последнее сохранение: "+stamp;$("draft-notice").hidden=false;
  }catch{}
 }
 $("restore-draft").addEventListener("click",()=>{
- if(!state.storedDraft||!state.data||state.busy)return;
+ if(!hasAccess()||!state.storedDraft||!state.data||state.busy)return;
  const d=state.storedDraft;
  if(isDirty()&&!confirm("Заменить текущие правки сохранённым черновиком?"))return;
  clearPending();state.data=draftData(d.data);state.baseData=normalize(d.baseData);state.baseRaw=d.baseRaw&&typeof d.baseRaw==="object"?copy(d.baseRaw):null;
@@ -411,16 +424,16 @@ $("restore-draft").addEventListener("click",()=>{
  if(state.menu==="esc"&&state.selection==="background")state.selection="hero";
  state.conflict=Boolean(state.session&&(state.baseHead?state.baseHead!==state.session.head:!same(state.baseData,state.session.data)));
  if(state.session&&!state.conflict){state.baseHead=state.session.head;if(!state.baseRaw)void exactBase(state.session).then(raw=>{if(state.session&&state.baseHead===state.session.head&&!state.conflict)state.baseRaw=raw})}
- state.savedFingerprint=fingerprint();state.storedDraft=null;$("draft-notice").hidden=true;render();
+ state.savedFingerprint=retainedDraft?null:fingerprint();retainedDraft=null;state.storedDraft=null;$("draft-notice").hidden=true;render();
  status(state.conflict?"На GitHub появились новые изменения. Черновик сохранён, но публикация заблокирована. Скачай ZIP и загрузи свежую версию.":"Черновик восстановлен.",""+(state.conflict?"error":"ok"));
 });
 $("discard-draft").addEventListener("click",async()=>{
- if(!confirm("Удалить сохранённый черновик с этого устройства? Опубликованные новости останутся нетронутыми."))return;
- try{await draftIO("delete");state.storedDraft=null;$("draft-notice").hidden=true;status("Локальный черновик удалён.")}
+ if(!hasAccess()||state.busy||!confirm("Удалить сохранённый черновик с этого устройства? Опубликованные новости останутся нетронутыми."))return;
+ try{await draftIO("delete");retainedDraft=null;state.storedDraft=null;$("draft-notice").hidden=true;status("Локальный черновик удалён.")}
  catch{status("Не удалось удалить локальный черновик.","error")}
 });
 async function exportDraft(){
- if(state.busy||!state.data)return;
+ if(!hasAccess()||state.busy||!state.data)return;
  setBusy(true);
  try{
    const current=state.session&&state.session.head===state.baseHead&&!state.conflict;
@@ -432,82 +445,117 @@ async function exportDraft(){
  finally{setBusy(false)}
 }
 $("export-draft").addEventListener("click",exportDraft);$("export-conflict").addEventListener("click",exportDraft);
-window.addEventListener("beforeunload",event=>{if(isDirty()&&!isSaved()){event.preventDefault();event.returnValue=""}});
+window.addEventListener("beforeunload",event=>{if(retainedDraft||isDirty()&&!isSaved()){event.preventDefault();event.returnValue=""}});
 async function exactBase(session){try{return (await session.export({},new Map())).data}catch{return null}}
 function adopt(data,head,raw=null){
  clearPending();state.data=normalize(data);state.baseData=copy(state.data);state.baseRaw=raw||null;
  state.baseHead=head;state.savedFingerprint=null;state.conflict=false;render();
 }
-async function loadInitial(){
- setBusy(true);
- try{
-   state.session=await connect();state.offline=false;adopt(state.session.data,state.session.head,await exactBase(state.session));
-   status();
- }catch{
-   try{
-     const response=await fetch("./content.json",{cache:"no-store",credentials:"omit"});
-     if(!response.ok)throw new Error();
-     const text=await response.text();if(text.length>256*1024)throw new Error();
-     const raw=JSON.parse(text);if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new Error();
-     state.offline=true;adopt(raw,null,raw);
-     status("Показываем локальную копию. Подключи GitHub перед публикацией, чтобы проверить свежую версию.");
-   }catch{status("Не удалось загрузить меню. Проверь интернет или подключи GitHub вручную.","error")}
- }finally{setBusy(false);if(state.data){renderInspector();await checkDraft();}}
-}
-let authGeneration=0;
+let authGeneration=0,checkingAccess=false;
+const accessError=err=>err?.accessDenied===true||err?.code==="ACCESS_DENIED"||err?.status===401||err?.status===403;
 function openConnect(){
+ if(state.busy)return;
  $("connect-token").value="";
- notice($("connect-status"),state.session?.canPublish?"GitHub подключён. Можно публиковать изменения.":"",state.session?.canPublish?"ok":"");
+ notice($("connect-status"),hasAccess()?"Право записи в репозиторий подтверждено GitHub.":"",hasAccess()?"ok":"");
  publication();
  if(!$("connect-dialog").open)$("connect-dialog").showModal();
 }
+$("unlock-open").addEventListener("click",openConnect);
 $("connect-open").addEventListener("click",openConnect);
 $("connect-dialog").addEventListener("close",()=>{$("connect-token").value="";authGeneration++});
+// Revocation must hide all UI immediately, even if persisting a draft fails.
+async function lockEditor(message,kind="",preserve=true){
+ const unsaved=preserve&&isDirty()&&!isSaved()?captureDraft():null;
+ authGeneration++;state.unlocked=false;state.session?.close();state.session=null;
+ gate();setBusy(true);
+ for(const id of ["connect-dialog","crop-dialog","details-dialog","fullscreen-dialog"])if($(id).open)$(id).close();
+ releaseCrop();clearPending();
+ state.data=null;state.baseData=null;state.baseRaw=null;state.baseHead=null;state.savedFingerprint=null;state.storedDraft=null;state.conflict=false;state.offline=false;state.menu="home";state.selection="card-0";
+ $("draft-notice").hidden=true;$("draft-info").textContent="";status();$("connect-token").value="";
+ for(const k of ["tag","title","summary","details","link"])$("field-"+k).value="";
+ for(const id of ["gm-cards","esc-cards"])$(id).replaceChildren();
+ for(const id of ["gm-tag","gm-title","gm-subtitle","esc-tag","esc-title","esc-subtitle","detail-title","detail-summary","detail-body","card-nav-0","card-nav-1","card-nav-2"])$(id).textContent="";
+ for(const id of ["gm-background","esc-hero-image","current-image","detail-image"])$(id).removeAttribute("src");
+ $("detail-link").removeAttribute("href");
+ const ctx=$("crop-canvas").getContext("2d");ctx?.clearRect(0,0,$("crop-canvas").width,$("crop-canvas").height);
+ notice($("access-status"),message,kind);
+ if(unsaved){
+   retainedDraft=unsaved;
+   try{await draftIO("write",unsaved);retainedDraft=null;notice($("access-status"),message+" Черновик сохранён на этом устройстве.",kind)}
+   catch{notice($("access-status"),message+" Правки сохранены в памяти этой вкладки. Не закрывай её до повторного входа.","error")}
+ }
+ setBusy(false);$("unlock-open").focus();
+}
 $("connect-form").addEventListener("submit",async event=>{
- event.preventDefault();if(state.busy||state.session?.canPublish)return;
+ event.preventDefault();if(state.busy||hasAccess())return;
  let token=$("connect-token").value.trim();$("connect-token").value="";
- if(!token){notice($("connect-status"),"Вставь личный токен GitHub.","error");return}
+ if(!token){notice($("connect-status"),"Вставь личный ключ GitHub.","error");return}
  const generation=++authGeneration;
- setBusy(true);notice($("connect-status"),"Проверяем доступ…");
+ let fresh=null,accepted=false;
+ setBusy(true);notice($("connect-status"),"Проверяем право записи в GitHub…");
  try{
-   const fresh=await connect({token});token="";
-   if(generation!==authGeneration||!$("connect-dialog").open){fresh.close();return}
-   const incoming=fresh.data,raw=await exactBase(fresh),old=state.session,hadChanges=isDirty();
-   if(generation!==authGeneration||!$("connect-dialog").open){fresh.close();return}
-   const stale=hadChanges&&state.baseData&&(state.baseHead?state.baseHead!==fresh.head:!same(state.baseData,incoming));
-   state.session=fresh;state.offline=false;if(old)old.close();
-   if(stale){
-     state.conflict=true;status("На GitHub появились изменения. Твой черновик сохранён в редакторе, но мы не будем перезаписывать более свежую версию. Скачай ZIP и загрузи актуальные данные.","error");
-   }else if(hadChanges){state.baseHead=fresh.head;state.baseData=copy(incoming);state.baseRaw=raw;state.conflict=false}
-   else adopt(incoming,fresh.head,raw);
-   $("connect-dialog").close();
-   if(!stale){if(hadChanges)status("GitHub подключён. Проверь черновик и нажми «Опубликовать».","ok");else status();}
+   const connecting=connect({token});token="";fresh=await connecting;
+   if(generation!==authGeneration||!$("connect-dialog").open)return;
+   if(fresh.canPublish!==true)throw new Error("У этого ключа нет подтверждённого права записи в репозиторий.");
+   const incoming=fresh.data,raw=await exactBase(fresh);
+   if(generation!==authGeneration||!$("connect-dialog").open)return;
+   if(fresh.canPublish!==true)throw new Error("Не удалось подтвердить право записи в репозиторий.");
+   state.session=fresh;state.unlocked=true;
+   adopt(incoming,fresh.head,raw);accepted=true;status();notice($("access-status"));
+   $("connect-dialog").close();await checkDraft();
+   requestAnimationFrame(resizePreview);
  }catch(err){
-   if(generation===authGeneration)notice($("connect-status"),err.message||"Не удалось подключиться к GitHub.","error");
- }finally{token="";$("connect-token").value="";setBusy(false);if(state.data)renderInspector();}
+   if(!accepted&&state.session===fresh&&fresh)await lockEditor("Не удалось открыть редактор. Попробуй войти снова.","error",false);
+   else if(!accepted&&generation===authGeneration)notice($("connect-status"),err.message||"Не удалось подтвердить доступ GitHub.","error");
+ }finally{
+   if(fresh&&!accepted)fresh.close();token="";$("connect-token").value="";setBusy(false);if(hasAccess())renderInspector();
+ }
 });
-$("disconnect").addEventListener("click",()=>{
- if(state.busy)return;
- state.session?.close();state.session=null;$("connect-token").value="";
- $("connect-dialog").close();publication();status("GitHub отключён. Текущий черновик остался в редакторе.");
+$("disconnect").addEventListener("click",async()=>{
+ if(state.busy||!hasAccess())return;
+ if(isDirty()&&!isSaved()&&!confirm(state.storedDraft?"Сохранить текущие правки вместо предыдущего локального черновика и выйти?":"Сохранить текущие правки как локальный черновик и выйти?"))return;
+ await lockEditor("Ты вышел из редактора.","ok");
+});
+async function verifyCurrentAccess(){
+ if(checkingAccess||state.busy||!state.unlocked||!state.session||document.hidden)return;
+ const active=state.session;checkingAccess=true;
+ try{
+   await active.verifyAccess();if(active.canPublish!==true)throw new Error("Право записи не подтверждено.");
+ }catch(err){
+   if(state.session===active)await lockEditor("Не удалось подтвердить доступ GitHub. Войди снова.","error");
+ }finally{checkingAccess=false}
+}
+window.addEventListener("focus",verifyCurrentAccess);
+document.addEventListener("visibilitychange",verifyCurrentAccess);
+setInterval(verifyCurrentAccess,120000);
+// A cached Back navigation must not silently restore a token-bearing session.
+window.addEventListener("pagehide",event=>{
+ if(event.persisted&&state.session){state.unlocked=false;state.session.close();gate()}
+});
+window.addEventListener("pageshow",event=>{
+ if(event.persisted&&state.session)void lockEditor("Войди снова, чтобы продолжить редактирование.");
 });
 async function loadLatest(){
- if(state.busy)return;
+ if(state.busy||!hasAccess())return;
  if(isDirty()&&!confirm("Заменить текущий черновик свежей опубликованной версией? Если нужно сохранить правки, сначала скачай ZIP."))return;
- setBusy(true);
+ const active=state.session;setBusy(true);
  try{
-   if(state.session){const latest=await state.session.refresh();state.offline=false;adopt(latest,state.session.head,await exactBase(state.session))}
-   else{state.session=await connect();state.offline=false;adopt(state.session.data,state.session.head,await exactBase(state.session))}
-   status("Свежая версия загружена из GitHub.","ok");
- }catch(err){status(err.message||"Не удалось загрузить опубликованные материалы.","error")}
- finally{setBusy(false);if(state.data)renderInspector();}
+   const latest=await active.refresh(),raw=await exactBase(active);
+   if(state.session!==active)return;
+   if(active.canPublish!==true){await lockEditor("Доступ к репозиторию больше не подтверждён. Войди снова.","error");return}
+   adopt(latest,active.head,raw);status("Свежая версия загружена из GitHub.","ok");
+ }catch(err){
+   if(state.session!==active)return;
+   if(accessError(err)||active.canPublish!==true)await lockEditor(err.message||"Доступ к репозиторию больше не подтверждён.","error");
+   else status(err.message||"Не удалось загрузить опубликованные материалы.","error");
+ }finally{if(state.session===active){setBusy(false);renderInspector();}}
 }
 $("reload-content").addEventListener("click",loadLatest);$("reload-current").addEventListener("click",loadLatest);
 $("publish").addEventListener("click",async()=>{
- if(!state.data||state.busy)return;
+ if(!hasAccess()||!state.data||state.busy)return;
+ const active=state.session;
  if(state.conflict){status("Черновик основан на старой версии. Скачай ZIP и загрузи актуальные данные.","error");return}
  if(!isDirty()){status("Нет изменений для публикации.");return}
- if(!state.session?.canPublish){openConnect();notice($("connect-status"),"Подключи GitHub для публикации этого черновика.");return}
  if(state.baseHead!==state.session.head){state.conflict=true;publication();status("Версия изменилась. Публикация заблокирована, черновик сохранён.","error");return}
  try{
    for(const menu of ["home","esc"]){
@@ -518,14 +566,18 @@ $("publish").addEventListener("click",async()=>{
  }catch(err){status(err.message||"Проверь поля редактора.","error");return}
  setBusy(true);status("Публикуем тексты и изображения одним обновлением…");
  try{
-   const result=await state.session.publish(state.data,state.pending);
-   adopt(result,state.session.head,await exactBase(state.session));
-   let localCleared=true;try{await draftIO("delete");state.storedDraft=null;$("draft-notice").hidden=true}catch{localCleared=false}
+   const result=await active.publish(state.data,state.pending),raw=await exactBase(active);
+   if(state.session!==active)return;
+   if(active.canPublish!==true){await lockEditor("Доступ к репозиторию больше не подтверждён. Проверь опубликованную версию после входа.","error");return}
+   adopt(result,active.head,raw);
+   let localCleared=true;try{await draftIO("delete");retainedDraft=null;state.storedDraft=null;$("draft-notice").hidden=true}catch{localCleared=false}
    status("Опубликовано! Сервер получит данные при следующей проверке контента."+(!localCleared?" Старый локальный черновик не удалось удалить.":""),"ok");
  }catch(err){
+   if(state.session!==active)return;
+   if(accessError(err)||active.canPublish!==true){await lockEditor(err.message||"Доступ к репозиторию больше не подтверждён.","error");return}
    const msg=err.message||"Не удалось опубликовать. Черновик остался в редакторе.";
    if(/ветка.*обнов|ветка.*измен|текущий коммит|не подтвердил|конфликт/i.test(msg)||err.status===409){state.conflict=true}
    status(msg+" Правки остались в редакторе.","error");
- }finally{setBusy(false);render();}
+ }finally{if(state.session===active){setBusy(false);render();}}
 });
-loadInitial();
+publication();

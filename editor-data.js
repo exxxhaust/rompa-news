@@ -349,9 +349,26 @@ export async function connect({owner=OWNER,repo=REPO,branch=BRANCH,token='',fetc
     let secret=token.trim();token='';
     if(secret&&(!/^[A-Za-z0-9_]{15,300}$/.test(secret))) { secret='';fail('Проверьте GitHub PAT.'); }
     let closed=false,busy=false,base=null,head=null,tree=null;
+    const authenticated=Boolean(secret);
+    let writerVerified=false,accessLocked=false;
+    // The repo metadata proves the authenticated account's permission to push.
+    // It cannot prove the token's narrower Contents write scope; GitHub enforces
+    // both account access and token scope at the actual authorized write.
+    function denyAccess(message,status) {
+        writerVerified=false;accessLocked=true;secret='';
+        const err=new Error(message||'Нет подтверждённого права записи в репозиторий ROMPA.');
+        err.code='ACCESS_DENIED';err.accessDenied=true;
+        if(status!==undefined)err.status=status;
+        throw err;
+    }
+    function requireWriter(){
+        if(!secret||accessLocked||!writerVerified)denyAccess('Подключите собственный GitHub PAT и право записи в репозиторий ROMPA.');
+    }
     const ctl=new AbortController();
     async function request(path,{method='GET',body}={}) {
         if(closed)fail('Сессия редактора закрыта.');
+        if(accessLocked)denyAccess('Доступ к редактору закрыт. Подключитесь заново.');
+        if(method!=='GET')requireWriter();
         if(typeof path!=='string'||(path!==''&&!path.startsWith('/'))||path.startsWith('//')||path.includes('\\'))fail('Некорректный GitHub API path.');
         const headers={'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
         if(secret)headers.Authorization='Bearer '+secret;
@@ -361,14 +378,37 @@ export async function connect({owner=OWNER,repo=REPO,branch=BRANCH,token='',fetc
             credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal:ctl.signal}); }
         catch { fail(closed?'Сессия редактора закрыта.':'Не удалось связаться с GitHub. Проверьте интернет и повторите.'); }
         if(!res.ok){
+            if(secret&&(res.status===401||res.status===403)){
+                denyAccess('GitHub не подтвердил доступ. Сессия закрыта; проверьте право записи и срок действия собственного PAT.',res.status);
+            }
             const err=new Error(statusError(res.status,method));err.status=res.status;throw err;
         }
         try { return await res.json(); } catch { fail('GitHub вернул некорректный ответ.'); }
     }
     async function readHead() { const r=await request('/git/ref/heads/'+BRANCH);if(r.object?.type!=='commit')fail('Ветка не указывает на коммит.');return requireSha(r.object.sha); }
+    async function verifyRepo(requireAccess=authenticated) {
+        // A public repo GET is not authentication. Never infer writer permission from
+        // a nonempty token, a successful GET, a missing permissions object, or admin alone.
+        if(requireAccess&&(!secret||accessLocked))denyAccess('Доступ к редактору закрыт. Подключитесь заново.');
+        let repoMeta;
+        try { repoMeta=await request(''); }
+        catch(err) {
+            if(requireAccess&&!err.accessDenied)denyAccess('Не удалось подтвердить право записи в репозиторий ROMPA. Подключитесь заново.',err.status);
+            throw err;
+        }
+        if(!object(repoMeta)||repoMeta.private!==false||typeof repoMeta.full_name!=='string'||
+            repoMeta.full_name.toLowerCase()!==(OWNER+'/'+REPO).toLowerCase()){
+            if(requireAccess)denyAccess('Требуется исходный публичный репозиторий ROMPA.');
+            fail('Требуется исходный публичный репозиторий ROMPA.');
+        }
+        if(requireAccess){
+            if(repoMeta.archived===true||repoMeta.disabled===true||!object(repoMeta.permissions)||!has(repoMeta.permissions,'push')||repoMeta.permissions.push!==true)denyAccess('Нет права записи в репозиторий ROMPA. Владелец репозитория может выдать доступ через GitHub.');
+            writerVerified=true;
+        }
+        return true;
+    }
     async function readSnapshot() {
-        const repoMeta=await request('');
-        if(repoMeta.private||repoMeta.full_name?.toLowerCase()!==(OWNER+'/'+REPO).toLowerCase())fail('Требуется исходный публичный репозиторий ROMPA.');
+        await verifyRepo();
         const h=await readHead(),c=await request('/git/commits/'+h);
         const t=requireSha(c.tree?.sha);
         const file=await request('/contents/content.json?ref='+h);
@@ -381,7 +421,15 @@ export async function connect({owner=OWNER,repo=REPO,branch=BRANCH,token='',fetc
     const session={
         get data(){ if(closed)fail('Сессия редактора закрыта.');return normalize(base); },
         get head(){return head;},
-        get canPublish(){return Boolean(secret)&&!closed;},
+        get canPublish(){return Boolean(secret)&&writerVerified&&!closed&&!accessLocked;},
+        async verifyAccess(){
+            if(closed||accessLocked||!authenticated)denyAccess('Доступ к редактору закрыт. Подключитесь заново.');
+            // The ongoing operation performs its own verification. Don't overlap fetches.
+            if(busy){requireWriter();return true;}
+            busy=true;
+            try{return await verifyRepo(true);}
+            finally{busy=false;}
+        },
         async export(data,pendingImages){if(closed)fail('Сессия редактора закрыта.');return buildPlan(base,data,pendingImages);},
         async publish(draft,pendingImages,{dryRun=false}={}) {
             if(closed)fail('Сессия редактора закрыта.');
@@ -390,7 +438,8 @@ export async function connect({owner=OWNER,repo=REPO,branch=BRANCH,token='',fetc
             try {
                 const plan=await buildPlan(base,draft,pendingImages);
                 if(dryRun)return plan;
-                if(!secret)fail('Для публикации подключите GitHub PAT с правом Contents: Read and write.');
+                requireWriter();
+                await verifyRepo(true);
                 if(await readHead()!==head)fail('Ветка уже обновилась. Сохраните локальный черновик, загрузите свежую версию и повторите.');
                 // Prevent broken file references; only validate NEW image references not staged by this editor.
                 const staging=new Set(plan.images.map(x=>x.path));
@@ -404,6 +453,9 @@ export async function connect({owner=OWNER,repo=REPO,branch=BRANCH,token='',fetc
                     if(p.length!==image.size)fail('Размер существующего изображения не совпадает. Загрузите файл заново.');
                     await inspectPNG(new Blob([p],{type:'image/png'}));
                 }
+                // Confirm access directly before the first Git mutation, including after any
+                // potentially lengthy image verification/download.
+                await verifyRepo(true);
                 const paths=[];
                 const createBlob=async blob=>{
                     const r=await request('/git/blobs',{method:'POST',body:{content:bytesBase64(new Uint8Array(await blob.arrayBuffer())),encoding:'base64'}});
@@ -417,9 +469,13 @@ export async function connect({owner=OWNER,repo=REPO,branch=BRANCH,token='',fetc
                 if(await readHead()!==head)fail('Ветка обновилась во время загрузки. Ничего не опубликовано; загрузите свежую версию.');
                 const nextCommit=requireSha((await request('/git/commits',{method:'POST',body:{message:'Project ROMPA: обновить меню и новости',tree:nextTree,parents:[head]}})).sha);
                 if(await readHead()!==head)fail('Ветка обновилась во время публикации. Ничего не опубликовано; загрузите свежую версию.');
+                // Collaborator may have been removed while uploading immutable Git objects.
+                // Recheck immediately before the single branch update; never publish without it.
+                await verifyRepo(true);
                 let applied;
                 try { applied=await request('/git/refs/heads/'+BRANCH,{method:'PATCH',body:{sha:nextCommit,force:false}}); }
                 catch(err) {
+                    if(err.accessDenied)throw err;
                     // A network response can be lost after the update actually succeeds. Verify head when possible.
                     try { if(await readHead()===nextCommit)applied={object:{sha:nextCommit}}; } catch {}
                     if(!applied){if(!err.status)fail('GitHub не подтвердил результат. Проверьте текущий коммит и обновите редактор перед повторной публикацией.');throw err;}
@@ -435,7 +491,7 @@ export async function connect({owner=OWNER,repo=REPO,branch=BRANCH,token='',fetc
             try{const x=await readSnapshot();base=x.base;head=x.head;tree=x.tree;return normalize(base);}
             finally{busy=false;}
         },
-        close(){closed=true;secret='';base=null;head=null;tree=null;ctl.abort();}
+        close(){closed=true;writerVerified=false;accessLocked=true;secret='';base=null;head=null;tree=null;ctl.abort();}
     };
     try { const x=await readSnapshot();base=x.base;head=x.head;tree=x.tree;return session; }
     catch (err) {session.close();throw err;}
